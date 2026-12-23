@@ -123,6 +123,12 @@ in one step, see
 and its walkthrough,
 [`docs/full-stack-testnet-walkthrough.md`](./docs/full-stack-testnet-walkthrough.md).
 
+[`scripts/deploy-all.sh`](./scripts/deploy-all.sh) is idempotent: re-running it
+skips any contract whose deployment is already recorded in
+[`testnet-ids.json`](./testnet-ids.json), so it is safe to run repeatedly after
+adding a new contract or fixing a failed step. Pass `--force` to redeploy
+contracts that are already recorded.
+
 ### Working with a single contract
 
 You don't need to build or test the whole workspace to work on one
