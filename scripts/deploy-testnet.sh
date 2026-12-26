@@ -106,6 +106,15 @@ fi
 
 CONTRACT_NAME="${POSITIONAL[0]}"
 
+if [ "$CONTRACT_NAME" = "--multisig-example" ]; then
+  if [ "$#" -ne 2 ]; then
+    echo "Usage: $0 --multisig-example <CONTRACT_ID>" >&2
+    exit 1
+  fi
+  multisig_example "$2"
+  exit 0
+fi
+
 case "$CONTRACT_NAME" in
   allowlist-token | denylist-gate | jurisdiction-flag | rwa-token) ;;
   *)

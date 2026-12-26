@@ -35,7 +35,7 @@ usage() {
 
 SOURCE_IDENTITY="${STELLAR_SOURCE:-default}"
 NETWORK="${STELLAR_NETWORK:-testnet}"
-ALLOWED_CODES="${ALLOWED_CODES:-[\"US\",\"CA\"]}"
+ALLOWED_CODES="${ALLOWED_CODES:-'["US","CA"]'}"
 TESTNET_IDS_FILE="$REPO_ROOT/testnet-ids.json"
 
 while [ $# -gt 0 ]; do
@@ -179,9 +179,8 @@ stellar contract invoke \
   --jurisdiction "$JURISDICTION_ID" \
   --allowed_codes "$ALLOWED_CODES"
 
-if [ "$NETWORK" = "testnet" ]; then
-  echo "==> Recording contract IDs in testnet-ids.json (release: $RELEASE)..."
-  RELEASE="$RELEASE" \
+echo "==> Recording contract IDs in testnet-ids.json (release: $RELEASE)..."
+RELEASE="$RELEASE" \
   NETWORK="$NETWORK" \
   ALLOWLIST_ID="$ALLOWLIST_ID" \
   GATE_ID="$GATE_ID" \
@@ -225,15 +224,15 @@ fi
 cat <<EOF
 
 ============================================================
-RWA reference deployment ($NETWORK)
+RWA testnet reference deployment (${NETWORK})
 ============================================================
-Release:            $RELEASE
-Issuer / admin:     $ISSUER
-allowlist-token:    $ALLOWLIST_ID
-denylist-gate:      $GATE_ID
-jurisdiction-flag:  $JURISDICTION_ID
-rwa-token:          $RWA_ID
-allowed_codes:      $ALLOWED_CODES
+Release:            ${RELEASE}
+Issuer / admin:     ${ISSUER}
+allowlist-token:    ${ALLOWLIST_ID}
+denylist-gate:      ${GATE_ID}
+jurisdiction-flag:  ${JURISDICTION_ID}
+rwa-token:          ${RWA_ID}
+allowed_codes:      ${ALLOWED_CODES}
 ============================================================
 EOF
 

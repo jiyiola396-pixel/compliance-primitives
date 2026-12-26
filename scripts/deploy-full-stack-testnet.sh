@@ -186,10 +186,10 @@ stellar contract invoke \
   -- initialize --admin "$ISSUER"
 
 echo "==> Initializing multisig-admin (signers=[issuer], threshold=1)..."
+SIGNERS_JSON="[\"$ISSUER\"]"
 stellar contract invoke \
-  --id "$MULTISIG_ID" --source "$SOURCE_IDENTITY" \
-  --rpc-url "$RPC_URL" --network-passphrase "$NETWORK_PASSPHRASE" \
-  -- initialize --signers "[\"$ISSUER\"]" --threshold 1
+  --id "$MULTISIG_ID" --source "$SOURCE_IDENTITY" --network "$NETWORK" \
+  -- initialize --signers "$SIGNERS_JSON" --threshold 1
 
 # ---------------------------------------------------------------------------
 # Step 2: composers wired to the primitives deployed above
@@ -211,17 +211,18 @@ stellar contract invoke \
   -- initialize --admin "$ISSUER" --op All
 
 echo "==> Registering denylist-gate check on policy-engine..."
+DENYLIST_CHECK="{\"Denylist\":{\"contract\":\"$GATE_ID\"}}"
 stellar contract invoke \
-  --id "$POLICY_ENGINE_ID" --source "$SOURCE_IDENTITY" \
-  --rpc-url "$RPC_URL" --network-passphrase "$NETWORK_PASSPHRASE" \
-  -- add_check --admin "$ISSUER" --check "{\"Denylist\":{\"contract\":\"$GATE_ID\"}}"
+  --id "$POLICY_ENGINE_ID" --source "$SOURCE_IDENTITY" --network "$NETWORK" \
+  -- add_check --admin "$ISSUER" --check "$DENYLIST_CHECK"
 
 echo "==> Registering jurisdiction-flag check on policy-engine..."
+JURISDICTION_CHECK="{\"Jurisdiction\":{\"contract\":\"$JURISDICTION_ID\",\"allowed_codes\":$ALLOWED_CODES}}"
 stellar contract invoke \
   --id "$POLICY_ENGINE_ID" --source "$SOURCE_IDENTITY" \
   --rpc-url "$RPC_URL" --network-passphrase "$NETWORK_PASSPHRASE" \
   -- add_check --admin "$ISSUER" \
-  --check "{\"Jurisdiction\":{\"contract\":\"$JURISDICTION_ID\",\"allowed_codes\":$ALLOWED_CODES}}"
+  --check "$JURISDICTION_CHECK"
 
 # NOTE: policy-engine's CheckKind only covers denylist-gate and
 # jurisdiction-flag (see contracts/policy-engine/src/lib.rs) — allowlist-token
@@ -300,22 +301,9 @@ fi
 cat <<EOF
 
 ============================================================
-Full-stack deployment ($NETWORK)
-============================================================
-Release:                $RELEASE
-RPC URL:                $RPC_URL
-Network passphrase:     $NETWORK_PASSPHRASE
-Issuer / admin:        $ISSUER
-allowlist-token:       $ALLOWLIST_ID
-denylist-gate:         $GATE_ID
-jurisdiction-flag:     $JURISDICTION_ID
-audit-log:              $AUDIT_LOG_ID
-circuit-breaker:        $CIRCUIT_BREAKER_ID
-multisig-admin:         $MULTISIG_ID (signers=[issuer], threshold=1)
-compliance-aggregator:  $AGGREGATOR_ID (wired to denylist-gate + jurisdiction-flag)
-policy-engine:          $POLICY_ENGINE_ID (op=All, wired to denylist-gate + jurisdiction-flag)
+Full-stack testnet deployment (${NETWORK})
 pausable:               not deployed (compile-time helper library only)
-allowed_codes:          $ALLOWED_CODES
+allowed_codes:          ${ALLOWED_CODES}
 ============================================================
 
 Sample transaction to try — run compliance-aggregator's batched check
@@ -323,16 +311,14 @@ against the issuer address (expect denylist to pass, jurisdiction to fail
 since the issuer has no jurisdiction code set yet):
 
   stellar contract invoke \\
-    --id $AGGREGATOR_ID --source $SOURCE_IDENTITY \\
-    --rpc-url $RPC_URL --network-passphrase "$NETWORK_PASSPHRASE" \\
-    -- check_address --address $ISSUER --allowed_jurisdictions '$ALLOWED_CODES'
+    --id ${AGGREGATOR_ID} --source ${SOURCE_IDENTITY} --network ${NETWORK} \\
+    -- check_address --address ${ISSUER} --allowed_jurisdictions '${ALLOWED_CODES}'
 
 Set a jurisdiction for the issuer first to see it pass both checks:
 
   stellar contract invoke \\
-    --id $JURISDICTION_ID --source $SOURCE_IDENTITY \\
-    --rpc-url $RPC_URL --network-passphrase "$NETWORK_PASSPHRASE" \\
-    -- set_jurisdiction --issuer $ISSUER --address $ISSUER --code US
+    --id ${JURISDICTION_ID} --source ${SOURCE_IDENTITY} --network ${NETWORK} \\
+    -- set_jurisdiction --issuer ${ISSUER} --address ${ISSUER} --code US
 
 See docs/full-stack-testnet-walkthrough.md for the full walkthrough,
 including the policy-engine and audit-log sample calls.
