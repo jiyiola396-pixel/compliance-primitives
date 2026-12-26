@@ -24,8 +24,15 @@
 //!   `set_circuit_breaker` to manage the policy. Every mutation requires the
 //!   stored admin's auth.
 //! - **Off-chain tooling and auditors** call the read-only views
-//!   (`get_checks`, `get_op`, `get_policy`, `circuit_breaker`) and consume
+//!   (`get_checks`, `get_op`, `get_policy`, `get_circuit_breaker`) and consume
 //!   the `PolicyResult` event stream to reconstruct every decision.
+//!
+//! ## View function naming
+//!
+//! Read-only accessors follow the `get_*` convention (see `CONTRIBUTING.md`):
+//! `get_admin`, `get_check`, `get_checks`, `get_op`, `get_policy`,
+//! `get_policy_version`, `get_circuit_breaker`. Predicate-style views that
+//! answer a yes/no question keep the `is_*` prefix (`is_paused`).
 //!
 //! ## How it composes with the other contracts
 //!
@@ -437,11 +444,11 @@ pub const MAX_POLICY_PAGE_SIZE: u32 = 20;
 
 /// Extend the contract's instance storage when its remaining TTL drops below
 /// this many ledgers (~7 days at ~5s/ledger).
-pub const INSTANCE_TTL_THRESHOLD: u32 = compliance_ttl::TTL_THRESHOLD;
+pub const INSTANCE_TTL_THRESHOLD: u32 = ttl_policy::TTL_THRESHOLD;
 
 /// Target remaining TTL, in ledgers, after an extension (~90 days at
 /// ~5s/ledger).
-pub const INSTANCE_TTL_EXTEND_TO: u32 = compliance_ttl::TTL_EXTEND_TO;
+pub const INSTANCE_TTL_EXTEND_TO: u32 = ttl_policy::TTL_EXTEND_TO;
 
 /// Outcome of one configured check for a `(from, to)` pair, as reported by
 /// [`PolicyEngine::evaluate_dry_run`].
@@ -830,7 +837,7 @@ impl PolicyEngine {
     }
 
     /// Returns the currently registered `circuit-breaker` address, if any.
-    pub fn circuit_breaker(env: Env) -> Option<Address> {
+    pub fn get_circuit_breaker(env: Env) -> Option<Address> {
         env.storage().instance().get(&DataKey::CircuitBreaker)
     }
 
@@ -846,7 +853,7 @@ impl PolicyEngine {
         let state = UpgradeState {
             new_wasm,
             activated_at: u64::from(env.ledger().sequence())
-                .saturating_add(delay_ledgers as u64),
+                .saturating_add(u64::from(delay_ledgers)),
         };
         env.storage().instance().set(&DataKey::PendingUpgrade, &state);
         Self::extend_instance_ttl(&env);
@@ -975,8 +982,8 @@ impl PolicyEngine {
         if i >= len || j >= len {
             return Err(Error::IndexOutOfBounds);
         }
-        let check_i = policy.checks.get(i).unwrap();
-        let check_j = policy.checks.get(j).unwrap();
+        let check_i = policy.checks.get(i).ok_or(Error::IndexOutOfBounds)?;
+        let check_j = policy.checks.get(j).ok_or(Error::IndexOutOfBounds)?;
         policy.checks.set(i, check_j);
         policy.checks.set(j, check_i);
         policy.policy_version = policy.policy_version.saturating_add(1);
@@ -1027,6 +1034,7 @@ impl PolicyEngine {
     ///     panic!("transfer blocked by policy");
     /// }
     /// ```
+    #[must_use]
     pub fn evaluate(env: Env, from: Address, to: Address) -> Result<bool, Error> {
         let name = Self::default_policy_name(&env)?;
         let policy = Self::load_policy(&env, &name)?;
@@ -1036,6 +1044,7 @@ impl PolicyEngine {
 
     /// Like `evaluate`, but for the named policy `name`. Returns
     /// `Err(Error::PolicyNotFound)` if no such policy exists.
+    #[must_use]
     pub fn evaluate_policy(
         env: Env,
         name: Symbol,
@@ -1054,6 +1063,7 @@ impl PolicyEngine {
     ///
     /// No current [`CheckKind`] is amount-aware, so a valid amount does not
     /// change the decision: the result is the same as `evaluate_policy`.
+    #[must_use]
     pub fn evaluate_with_amount(
         env: Env,
         name: Symbol,
@@ -1070,6 +1080,7 @@ impl PolicyEngine {
     /// Evaluate the current policy for multiple address pairs (transfers) in a single call.
     ///
     /// Returns a `Vec<bool>` containing the pass/fail status for each pair in the same order.
+    #[must_use]
     pub fn batch_evaluate(env: Env, pairs: Vec<AddressPair>) -> Result<Vec<bool>, Error> {
         let name = Self::default_policy_name(&env)?;
         let policy = Self::load_policy(&env, &name)?;
@@ -1100,6 +1111,7 @@ impl PolicyEngine {
     /// short-circuit (if configured) is still respected and produces
     /// `Ok((false, None))` — no index is surfaced in that case because the
     /// freeze is a system-wide condition rather than a per-check failure.
+    #[must_use]
     pub fn evaluate_verbose(
         env: Env,
         from: Address,
@@ -1112,6 +1124,7 @@ impl PolicyEngine {
     }
 
     /// Like `evaluate_verbose`, but against the named policy `name`.
+    #[must_use]
     pub fn evaluate_policy_verbose(
         env: Env,
         name: Symbol,
@@ -1133,6 +1146,7 @@ impl PolicyEngine {
     ///
     /// Each check still makes its usual cross-contract call to the contract it
     /// targets. The read-only guarantee covers this contract only.
+    #[must_use]
     pub fn evaluate_dry_run(env: Env, from: Address, to: Address) -> Result<DryRunResult, Error> {
         let name = Self::default_policy_name(&env)?;
         let policy = Self::load_policy(&env, &name)?;
@@ -1150,7 +1164,7 @@ impl PolicyEngine {
         let mut all_pass = true;
         let mut any_pass = false;
         for i in 0..checks.len() {
-            let check = checks.get(i).unwrap();
+            let check = checks.get(i).ok_or(Error::CheckIndexOutOfRange)?;
             Self::verify_check_interface(&env, &check)?;
             let from_passed = Self::run_check(&env, &check, &from).allowed;
             let to_passed = Self::run_check(&env, &check, &to).allowed;
@@ -1197,7 +1211,7 @@ impl PolicyEngine {
         // Verify every configured check speaks the expected interface
         // version before we call any of them.
         for i in 0..checks.len() {
-            let check = checks.get(i).unwrap();
+            let check = checks.get(i).ok_or(Error::CheckIndexOutOfRange)?;
             Self::verify_check_interface(env, &check)?;
         }
 
@@ -1223,7 +1237,7 @@ impl PolicyEngine {
             CombineOp::All => {
                 let mut result = (true, None, Symbol::new(env, "OK"));
                 for i in 0..checks.len() {
-                    let check = checks.get(i).unwrap();
+                    let check = checks.get(i).ok_or(Error::CheckIndexOutOfRange)?;
                     let from_res = Self::run_check(env, &check, from);
                     let to_res = Self::run_check(env, &check, to);
                     if !from_res.allowed || !to_res.allowed {
@@ -1254,7 +1268,7 @@ impl PolicyEngine {
                     let mut any_pass = false;
                     let mut last_code = Symbol::new(env, "AllFailed");
                     for i in 0..checks.len() {
-                        let check = checks.get(i).unwrap();
+                        let check = checks.get(i).ok_or(Error::CheckIndexOutOfRange)?;
                         let from_res = Self::run_check(env, &check, from);
                         let to_res = Self::run_check(env, &check, to);
                         if from_res.allowed && to_res.allowed {
@@ -1308,6 +1322,7 @@ impl PolicyEngine {
     /// UI), because it avoids deserializing and returning the entire
     /// `Vec<CheckKind>` — especially important as the list grows toward
     /// `MAX_CHECKS`.
+    #[must_use]
     pub fn get_check(env: Env, index: u32) -> Result<CheckKind, Error> {
         let name = Self::default_policy_name(&env)?;
         let policy = Self::load_policy(&env, &name)?;
@@ -1320,6 +1335,7 @@ impl PolicyEngine {
     /// Useful for off-chain tooling, UIs, and other contracts that need to
     /// verify who controls this policy-engine instance without having to
     /// replay the initialization transaction.
+    #[must_use]
     pub fn get_admin(env: Env) -> Result<Address, Error> {
         env.storage()
             .instance()
@@ -1339,6 +1355,7 @@ impl PolicyEngine {
     }
 
     /// Returns the current combination operator of the default policy.
+    #[must_use]
     pub fn get_op(env: Env) -> Result<CombineOp, Error> {
         let name = Self::default_policy_name(&env)?;
         let policy = Self::load_policy(&env, &name)?;
@@ -1359,6 +1376,7 @@ impl PolicyEngine {
     ///
     /// Returns `Err(Error::NotInitialized)` if the contract has not yet been
     /// initialized.
+    #[must_use]
     pub fn get_policy(env: Env, name: Symbol) -> Result<PolicyNode, Error> {
         let policy = Self::load_policy(&env, &name)?;
         Ok(PolicyNode {
@@ -1411,6 +1429,7 @@ impl PolicyEngine {
     /// denylist entry) are not reflected either, so the version is safe for
     /// caching policy configuration but not evaluation results. Removing and
     /// recreating a policy under the same name resets its version to 1.
+    #[must_use]
     pub fn get_policy_version(env: Env, name: Symbol) -> Result<u32, Error> {
         let policy = Self::load_policy(&env, &name)?;
         Ok(policy.policy_version)
