@@ -10,6 +10,11 @@ Merkle mode is separate from the on-chain entries used by `add_to_allowlist`,
 `is_allowed` and `transfer`. The two can coexist, but only the proof functions
 consult the root.
 
+> **Choosing a mode:** see
+> [Merkle-root mode vs explicit entries](./allowlist-merkle-vs-explicit.md) for
+> guidance on when Merkle mode is a better fit than explicit on-chain entries,
+> and how the two compare on cost, updates and holder experience.
+
 ## Hash encoding
 
 All hashes are SHA-256. Off-chain tooling must reproduce exactly the preimages
