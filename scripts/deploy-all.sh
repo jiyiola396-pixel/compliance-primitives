@@ -5,9 +5,16 @@
 # scripts/deploy-config.json) and writes a JSON file of deployed contract IDs
 # to the path specified by --output (default: deployed-ids.json).
 #
+# Idempotency:
+#   Before deploying each contract, the script checks the IDs file (default:
+#   testnet-ids.json, override with --ids) for an existing contract ID recorded
+#   for the target network. If one is found, deployment is skipped and the
+#   recorded ID is reused for initialization/wiring, so re-running the script
+#   does not redeploy or re-initialize already-deployed contracts. Pass --force
+#   to redeploy everything regardless of recorded IDs.
+#
 # Usage:
-#   scripts/deploy-all.sh [--config <path>] [--output <path>]
-#                         [--network <testnet|futurenet|local>]
+#   scripts/deploy-all.sh [--config <path>] [--output <path>] [--ids <path>] [--force]
 #
 # Options:
 #   --config <path>    JSON config file (default: scripts/deploy-config.json)
@@ -42,7 +49,8 @@ cd "$REPO_ROOT"
 # ---------------------------------------------------------------------------
 CONFIG_FILE="scripts/deploy-config.json"
 OUTPUT_FILE="deployed-ids.json"
-NETWORK_OVERRIDE=""
+IDS_FILE="testnet-ids.json"
+FORCE=0
 
 # ---------------------------------------------------------------------------
 # Argument parsing
@@ -51,8 +59,8 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --config)  CONFIG_FILE="$2"; shift 2 ;;
     --output)  OUTPUT_FILE="$2"; shift 2 ;;
-    --network) NETWORK_OVERRIDE="$2"; shift 2 ;;
-    --network=*) NETWORK_OVERRIDE="${1#*=}"; shift ;;
+    --ids)     IDS_FILE="$2"; shift 2 ;;
+    --force)   FORCE=1; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
 done
@@ -157,10 +165,35 @@ need_wasm "$WASM_DIR/multisig_admin.wasm"
 ADMIN_ADDRESS="$(stellar keys address "$SOURCE_IDENTITY")"
 
 # ---------------------------------------------------------------------------
+# Existing deployment lookup (idempotency)
+# ---------------------------------------------------------------------------
+# Look up a previously recorded contract ID for the target network in the IDs
+# file. Prints the ID and returns 0 when found, otherwise prints nothing and
+# returns 1.
+existing_contract_id() {
+  local key="$1"
+  [ -f "$IDS_FILE" ] || return 1
+  jq -e --arg net "$NETWORK" --arg key "$key" \
+    'select(.network == $net) | .[$key] // empty' "$IDS_FILE" 2>/dev/null \
+    | head -n 1 | tr -d '"' | grep -q . || return 1
+  jq -r --arg net "$NETWORK" --arg key "$key" \
+    'select(.network == $net) | .[$key] // empty' "$IDS_FILE" 2>/dev/null \
+    | head -n 1
+}
+
+# ---------------------------------------------------------------------------
 # Deploy helper
 # ---------------------------------------------------------------------------
+# Deploy a contract unless an ID is already recorded for the target network
+# (and --force was not passed). Prints the effective contract ID on stdout.
 deploy_contract() {
-  local label="$1" wasm="$2"
+  local label="$1" wasm="$2" key="$3"
+  local existing
+  if [ "$FORCE" -eq 0 ] && existing="$(existing_contract_id "$key")" && [ -n "$existing" ]; then
+    echo "==> Skipping $label: already deployed at $existing (recorded in $IDS_FILE)" >&2
+    echo "$existing"
+    return 0
+  fi
   echo "==> Deploying $label..." >&2
   stellar contract deploy \
     --wasm "$wasm" \
@@ -180,43 +213,76 @@ invoke_contract() {
 # ---------------------------------------------------------------------------
 # Deploy every contract
 # ---------------------------------------------------------------------------
-CIRCUIT_BREAKER_ID="$(deploy_contract circuit-breaker  "$WASM_DIR/circuit_breaker.wasm")"
-POLICY_ENGINE_ID="$(deploy_contract    policy-engine    "$WASM_DIR/policy_engine.wasm")"
-AGGREGATOR_ID="$(deploy_contract       compliance-aggregator "$WASM_DIR/compliance_aggregator.wasm")"
-DENYLIST_ID="$(deploy_contract         denylist-gate    "$WASM_DIR/denylist_gate.wasm")"
-JURISDICTION_ID="$(deploy_contract     jurisdiction-flag "$WASM_DIR/jurisdiction_flag.wasm")"
-ALLOWLIST_ID="$(deploy_contract        allowlist-token  "$WASM_DIR/allowlist_token.wasm")"
-AUDIT_LOG_ID="$(deploy_contract        audit-log        "$WASM_DIR/audit_log.wasm")"
+CIRCUIT_BREAKER_ID="$(deploy_contract circuit-breaker  "$WASM_DIR/circuit_breaker.wasm" circuit_breaker)"
+POLICY_ENGINE_ID="$(deploy_contract    policy-engine    "$WASM_DIR/policy_engine.wasm" policy_engine)"
+AGGREGATOR_ID="$(deploy_contract       compliance-aggregator "$WASM_DIR/compliance_aggregator.wasm" compliance_aggregator)"
+DENYLIST_ID="$(deploy_contract         denylist-gate    "$WASM_DIR/denylist_gate.wasm" denylist_gate)"
+JURISDICTION_ID="$(deploy_contract     jurisdiction-flag "$WASM_DIR/jurisdiction_flag.wasm" jurisdiction_flag)"
+ALLOWLIST_ID="$(deploy_contract        allowlist-token  "$WASM_DIR/allowlist_token.wasm" allowlist_token)"
+AUDIT_LOG_ID="$(deploy_contract        audit-log        "$WASM_DIR/audit_log.wasm" audit_log)"
 
 # ---------------------------------------------------------------------------
 # Initialize contracts (order matters: dependencies first)
 # ---------------------------------------------------------------------------
-invoke_contract circuit-breaker  "$CIRCUIT_BREAKER_ID" \
-  initialize --admin "$ADMIN_ADDRESS"
+# Contracts that were skipped because they were already deployed are assumed
+# to be initialized already, so initialization is only performed for freshly
+# deployed contracts (or all contracts when --force is passed).
+was_deployed_now() {
+  local key="$1"
+  [ "$FORCE" -eq 1 ] && return 0
+  [ -z "$(existing_contract_id "$key")" ]
+}
 
-invoke_contract denylist-gate    "$DENYLIST_ID" \
-  initialize --admin "$ADMIN_ADDRESS"
+if was_deployed_now circuit_breaker; then
+  invoke_contract circuit-breaker  "$CIRCUIT_BREAKER_ID" \
+    initialize --admin "$ADMIN_ADDRESS"
+else
+  echo "==> Skipping initialization of circuit-breaker (already deployed)" >&2
+fi
 
-invoke_contract jurisdiction-flag "$JURISDICTION_ID" \
-  initialize --issuer "$ADMIN_ADDRESS"
+if was_deployed_now denylist_gate; then
+  invoke_contract denylist-gate    "$DENYLIST_ID" \
+    initialize --admin "$ADMIN_ADDRESS"
+else
+  echo "==> Skipping initialization of denylist-gate (already deployed)" >&2
+fi
 
-invoke_contract audit-log        "$AUDIT_LOG_ID" \
-  initialize --admin "$ADMIN_ADDRESS"
+if was_deployed_now jurisdiction_flag; then
+  invoke_contract jurisdiction-flag "$JURISDICTION_ID" \
+    initialize --issuer "$ADMIN_ADDRESS"
+else
+  echo "==> Skipping initialization of jurisdiction-flag (already deployed)" >&2
+fi
+
+if was_deployed_now audit_log; then
+  invoke_contract audit-log        "$AUDIT_LOG_ID" \
+    initialize --admin "$ADMIN_ADDRESS"
+else
+  echo "==> Skipping initialization of audit-log (already deployed)" >&2
+fi
 
 # policy-engine: combine_op defaults to "and" (0 in Soroban XDR enum)
-invoke_contract policy-engine    "$POLICY_ENGINE_ID" \
-  initialize \
-  --admin "$ADMIN_ADDRESS" \
-  --op And \
-  --circuit_breaker "$CIRCUIT_BREAKER_ID"
+if was_deployed_now policy_engine; then
+  invoke_contract policy-engine    "$POLICY_ENGINE_ID" \
+    initialize \
+    --admin "$ADMIN_ADDRESS" \
+    --op And \
+    --circuit_breaker "$CIRCUIT_BREAKER_ID"
+else
+  echo "==> Skipping initialization of policy-engine (already deployed)" >&2
+fi
 
 # Wire the aggregator with all three primitives
-invoke_contract compliance-aggregator "$AGGREGATOR_ID" \
-  initialize \
-  --admin "$ADMIN_ADDRESS" \
-  --denylist_gate "$DENYLIST_ID" \
-  --jurisdiction_flag "$JURISDICTION_ID" \
-  --circuit_breaker "$CIRCUIT_BREAKER_ID"
+if was_deployed_now compliance_aggregator; then
+  invoke_contract compliance-aggregator "$AGGREGATOR_ID" \
+    initialize \
+    --admin "$ADMIN_ADDRESS" \
+    --denylist_gate "$DENYLIST_ID" \
+    --jurisdiction_flag "$JURISDICTION_ID" \
+    --circuit_breaker "$CIRCUIT_BREAKER_ID"
+else
+  echo "==> Skipping initialization of compliance-aggregator (already deployed)" >&2
+fi
 
 # ---------------------------------------------------------------------------
 # Write output JSON
@@ -242,3 +308,4 @@ echo "============================================================"
 jq . "$OUTPUT_FILE"
 echo "============================================================"
 echo "Output written to $OUTPUT_FILE"
+echo "Existing IDs file: $IDS_FILE"

@@ -75,6 +75,15 @@ For a full RWA stack (all three primitives initialized together):
 ./scripts/deploy-rwa-testnet.sh
 ```
 
+To deploy every contract in one go, use `scripts/deploy-all.sh`. It is idempotent: re-running it skips any contract that is already deployed and recorded in `testnet-ids.json`, so you can safely run it again after adding a new contract or resuming an interrupted deployment. Pass `--force` to redeploy contracts even if they already have a recorded ID:
+
+```sh
+./scripts/deploy-all.sh
+
+# Redeploy everything, ignoring existing entries in testnet-ids.json
+./scripts/deploy-all.sh --force
+```
+
 See `examples/testnet.env.example` for additional configuration options (network choice, source identity, etc.).
 
 ## 6. Use the compliance CLI
